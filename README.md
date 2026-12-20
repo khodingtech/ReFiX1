@@ -1,0 +1,82 @@
+# ReFiX1 0.3 Pixel Mode preview
+
+Native C utility for Windows 10/11 x64. Uses Windows system DLLs and requires
+administrator access. Unsigned experimental build. No Windows hardware or boot
+validation has been performed. Use only a spare USB drive with disposable data.
+Disconnect other external storage first. Never unplug a drive during a write.
+
+## Usage
+
+1. Run ReFiX1.exe. Choose Browse and select a local, uncompressed disk image
+   stored away from the target. Use Checksums without selecting a USB drive.
+   Paste an optional publisher hash as plain hexadecimal without spaces.
+   Prefer SHA-256 or SHA-512. MD5 and SHA-1 are for legacy comparisons only.
+2. Insert a spare USB drive, press Refresh and explicitly select it by letter,
+   physical disk number and capacity. Verify all three before confirming Start.
+3. Raw mode copies an image including its partition table and boot code, then
+   compares the written bytes. An expected hash mismatch stops the write.
+   Only use images documented by their publisher as USB-writable. Header
+   detection is heuristic and doesn't prove bootability. Standard Windows
+   installer ISOs need the dedicated Windows ISO mode below.
+4. MBR and GPT quick format create a blank FAT32 partition, ignoring any image.
+   The optional two-pass memory test overwrites the whole drive before MBR
+   formatting and stops on the first failure. Quick format does not securely
+   erase data. Cancellation or errors after writing can leave unusable media.
+5. Wait for completion and safely eject. Reconnect to refresh the partition
+   layout. Windows may prompt to format Linux media. Decline that prompt.
+
+Only removable USB devices with a reported serial, drive letter, readable
+volume, one partition and 512-byte logical sectors are eligible. Disk zero
+and the Windows drive are excluded. Formatting supports 128 MiB to 256 GiB.
+Multi-partition media created by raw writing may disappear from this list.
+
+## Scope
+
+No generic ISO extraction, automatic WIM splitting, Windows installer customization, Windows To Go, persistence,
+downloads, added bootloaders, UEFI:NTFS, filesystem formats besides FAT32,
+or automatic repair. Raw mode preserves boot support supplied by the image.
+
+## Build and verification
+
+On Linux with Make, a host C compiler and Zig 0.13.0 on PATH, run
+`make test` then `make`. In the prepared cloud workspace use
+`make ZIG=/workspace/.refix-tools/ziglang/zig`. Tests use disposable regular
+files and memory. They cover classification, copy/readback, corruption,
+size rejection and MBR/GPT generation. They do not exercise Windows APIs.
+
+Before real use, test on an isolated Windows system. Check a known image hash
+and a deliberate mismatch. Verify declining confirmation leaves a test drive
+unchanged. On disposable hardware check both formats in Disk Management,
+copy and reopen a file after reconnecting, then test a known hybrid image
+and boot it on compatible hardware. Stop on any unexpected device selection.
+
+## Pixel Mode
+
+The generated bitmap resources and icon are included for builds. Run
+`python3 artwork.py` with Pillow to regenerate them. The optional
+`--preview` flag uses DejaVu Sans Mono on Linux to illustrate layout.png.
+This illustration approximates Windows controls and fonts. The fixed client
+area is 704 by 632 logical pixels. Use a display with enough space for the
+title bar and system taskbar. Select image writing mode for checksum tools.
+
+## Windows ISO mode (experimental)
+
+Use a trusted local Windows 10 or 11 x64 installer ISO. Verify its SHA-256
+against the publisher. Eject any existing mount of that ISO first. Start
+with an empty FAT32 USB. If necessary, back it up and use a separate quick
+format operation, which erases the disk. Reconnect and refresh after formatting.
+
+1. Select Windows ISO / x64 UEFI + verify. Select the USB and browse for the ISO.
+2. Press Start. Windows mounts the ISO read-only. ReFiX1 checks available space,
+   file sizes, setup.exe, EFI/BOOT/BOOTX64.EFI, sources/boot.wim and the first
+   installation payload (install.wim, install.esd or install.swm). Presence
+   checks cannot validate the contents or completeness of split images.
+3. Confirm the file count and target. Files are created without replacement
+   and compared with their sources. Cancellation leaves partial files behind.
+4. Eject the drive safely and test it on compatible x64 UEFI hardware.
+
+Each file must be smaller than 4 GiB. Many current Windows ISOs exceed this
+limit for install.wim. Choose media with a smaller ESD or already split SWMs.
+No legacy BIOS boot code is installed. The ISO must provide its own EFI loader.
+Windows Virtual Disk API mounting, drive discovery, file creation on USB and
+firmware boot require live testing. The host tests cover planning and stream I/O.
