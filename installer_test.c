@@ -1,4 +1,5 @@
 #include "installer.h"
+#include "power.h"
 #include <assert.h>
 #include <stdio.h>
 typedef struct {
@@ -12,6 +13,34 @@ static bool fileio(void *context, bool dest, unsigned char *b, unsigned n) {
     return fread(b, 1, n, dest ? f->dst : f->src) == n;
 }
 int main(void) {
+    assert(splitCandidate(L"SOURCES\\Install.WIM", 1ull << 32));
+    assert(!splitCandidate(L"sources\\install.esd", 1ull << 32));
+    assert(!splitCandidate(L"sources\\install.wim", UINT32_MAX));
+    unsigned count = 0;
+    unsigned char header[44] = "MSWIM", guid[16];
+    header[40] = 1;
+    header[42] = 3;
+    assert(checkPart(header, 44, 1, &count, guid) && count == 3);
+    header[40] = 3;
+    assert(!checkPart(header, 44, 2, &count, guid));
+    header[40] = 2;
+    header[24] = 1;
+    assert(!checkPart(header, 44, 2, &count, guid));
+    header[24] = 0;
+    assert(checkPart(header, 44, 2, &count, guid));
+    assert(!checkPart(header, 43, 2, &count, guid));
+    header[42] = 2;
+    assert(!checkPart(header, 44, 2, &count, guid));
+    unsigned char iso[34816] = {0};
+    wchar_t title[33];
+    iso[32768] = 1;
+    memcpy(iso + 32769, "CD001", 5);
+    memcpy(iso + 32808, "CCCOMA_X64", 10);
+    assert(wcsstr(imageHint(iso, sizeof iso, title), L"Windows") && !wcscmp(title, L"CCCOMA_X64"));
+    memcpy(iso + 32808, "Ubuntu LTS", 10);
+    assert(wcsstr(imageHint(iso, sizeof iso, title), L"Linux"));
+    assert(!wcsstr(imageHint(iso, 33000, title), L"Linux"));
+    puts("SWM header consistency, splitting policy and ISO labels passed");
     Plan p = {0};
     assert(safeName(L"bootx64.efi"));
     assert(!safeName(L"..") && !safeName(L"a:b") && !safeName(L"a\\b") && !safeName(L"dir. "));

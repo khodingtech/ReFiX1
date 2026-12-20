@@ -1,6 +1,8 @@
 #include <windows.h>
 
 #include "core.h"
+#include "installer.h"
+#include "power.h"
 #include <bcrypt.h>
 #include <commctrl.h>
 #include <stdio.h>
@@ -46,6 +48,21 @@ static HANDLE physical(DWORD number, bool write) {
                        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                        write ? FILE_FLAG_WRITE_THROUGH : 0, NULL);
 }
+#include "telemetry.h"
+// Refuse any device backing the running Windows volume, including aliases.
+static bool outsideSystemDisk(DWORD number) {
+    WCHAR sys[MAX_PATH];
+    if (!GetWindowsDirectoryW(sys, MAX_PATH) || sys[1] != ':')
+        return false;
+    HANDLE h = openDrive(sys[0], false);
+    if (h == BAD)
+        return false;
+    VOLUME_DISK_EXTENTS e;
+    bool ok = ioctl0(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &e, sizeof e) &&
+              e.NumberOfDiskExtents == 1 && e.Extents[0].DiskNumber != number;
+    CloseHandle(h);
+    return ok;
+}
 static bool inspect(HANDLE disk, Drive *d) {
     STORAGE_PROPERTY_QUERY q = {StorageDeviceProperty, PropertyStandardQuery, {0}};
     STORAGE_DEVICE_DESCRIPTOR *desc = (void *)d->descriptor;
@@ -90,7 +107,7 @@ static bool probe(WCHAR letter, Drive *d) {
         ioctl0(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &e, sizeof e) && e.NumberOfDiskExtents == 1;
     if (v != BAD)
         CloseHandle(v);
-    if (!ok || !e.Extents[0].DiskNumber)
+    if (!ok || !e.Extents[0].DiskNumber || !outsideSystemDisk(e.Extents[0].DiskNumber))
         return false;
     d->number = e.Extents[0].DiskNumber;
     d->offset = e.Extents[0].StartingOffset.QuadPart;
@@ -116,7 +133,16 @@ static void refresh(void) {
     label(108, count ? L"Select a USB drive. Review the operation before starting."
                      : L"No eligible USB found. You can still check image hashes.");
 }
-static bool stopped(void) { return InterlockedCompareExchange(&cancelled, 0, 0) != 0; }
+static bool stopped(void) {
+    if (watchDisk != BAD && GetTickCount64() - lastProbe >= 1000) {
+        lastProbe = GetTickCount64();
+        GET_LENGTH_INFORMATION length;
+        if (!ioctl0(watchDisk, IOCTL_DISK_GET_LENGTH_INFO, &length, sizeof length) ||
+            length.Length.QuadPart != selected.size)
+            InterlockedExchange(&lost, 1);
+    }
+    return InterlockedCompareExchange(&lost, 0, 0) || InterlockedCompareExchange(&cancelled, 0, 0);
+}
 static bool writing;
 static u64 limit;
 static bool accessDisk(void *h, u64 pos, void *b, unsigned n) {
@@ -125,14 +151,26 @@ static bool accessDisk(void *h, u64 pos, void *b, unsigned n) {
     DWORD got;
     if (stopped() || pos > limit || n > limit - pos || !SetFilePointerEx(h, off, NULL, FILE_BEGIN))
         return false;
-    return (writing ? WriteFile(h, b, n, &got, NULL) : ReadFile(h, b, n, &got, NULL)) && got == n;
+    bool success = writing ? WriteFile(h, b, n, &got, NULL) : ReadFile(h, b, n, &got, NULL);
+    if (success && got == n)
+        return true;
+    DWORD error = success ? ERROR_HANDLE_EOF : GetLastError();
+    WCHAR detail[140];
+    swprintf(detail, 140, L"%ls at byte %llu failed (Windows %lu)", writing ? L"Write" : L"Read",
+             (unsigned long long)pos, error);
+    record(detail);
+    if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NOT_READY) {
+        lastProbe = 0;
+        stopped();
+    }
+    return false;
 }
 static bool source(void *h, u64 pos, void *b, unsigned n) {
     bool save = writing;
     writing = false;
     bool ok = accessDisk(h, pos, b, n);
     writing = save;
-    PostMessageW(ctl(107), PBM_SETPOS, (pos + n) * 100 / limit, 0);
+    progress(pos + n, limit);
     return ok;
 }
 static bool hashes(HANDLE file) {
@@ -182,7 +220,7 @@ static bool scan(HANDLE disk) {
     for (unsigned pass = 0; pass < 2; pass++) {
         for (int check = 0; check < 2; check++) {
             writing = !check;
-            label(108, check ? L"Checking test pattern..." : L"Writing destructive test pattern...");
+            phase(check ? L"Checking test pattern..." : L"Writing destructive test pattern...");
             for (u64 pos = 0; pos < limit; pos += BLOCK) {
                 unsigned n = limit - pos > BLOCK ? BLOCK : limit - pos;
                 for (unsigned i = 0; i < n; i += 8)
@@ -190,7 +228,7 @@ static bool scan(HANDLE disk) {
                 if (!accessDisk(disk, pos, buf + check * BLOCK, n) ||
                     (check && memcmp(buf, buf + BLOCK, n)))
                     return false;
-                PostMessageW(ctl(107), PBM_SETPOS, (pos + n) * 100 / limit, 0);
+                progress(pos + n, limit);
             }
             if (!check && !FlushFileBuffers(disk))
                 return false;
@@ -205,6 +243,28 @@ static DWORD WINAPI worker(void *unused) {
     Drive d;
     bool touched = false;
     writing = false;
+    WCHAR event[180];
+    swprintf(event, 180, L"Operation %ls",
+             mode == 4   ? L"Checksums"
+             : mode == 5 ? L"Windows ISO"
+             : mode == 0 ? L"Raw write"
+             : mode == 3 ? L"Memory test + MBR"
+             : mode == 2 ? L"GPT format"
+                         : L"MBR format");
+    record(event);
+    if (mode != 4) {
+        swprintf(event, 180, L"Target %lc:  Disk %lu  %.2f GiB", selected.letter, selected.number,
+                 selected.size / 1073741824.);
+        record(event);
+        watchDisk = physical(selected.number, false);
+        Drive check = selected;
+        if (watchDisk == BAD || !inspect(watchDisk, &check) ||
+            memcmp(&check, &selected, sizeof check) || !outsideSystemDisk(selected.number)) {
+            result = L"Target changed or unavailable. Refresh drives.";
+            goto end;
+        }
+        result = L"Could not open the image.";
+    }
     if (mode == 0 || mode == 4 || mode == 5) {
         file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         LARGE_INTEGER sz;
@@ -216,9 +276,14 @@ static DWORD WINAPI worker(void *unused) {
         if (!accessDisk(file, 0, buf, n))
             goto end;
         enum type t = classify(buf, n, limit);
-        swprintf(summary, 1200, L"%ls    /    %llu bytes", types[t], (unsigned long long)limit);
+        WCHAR title[33];
+        LPCWSTR hint = imageHint(buf, n, title);
+        swprintf(summary, 1200, L"%ls  /  %llu bytes  %ls\r\n%ls", types[t], (unsigned long long)limit,
+                 title, hint);
+        record(summary);
         label(106, summary);
         if (mode == 4) {
+            phase(L"Hashing image...");
             matched = false;
             if (!hashes(file))
                 result = L"Checksum failed.";
@@ -233,7 +298,7 @@ static DWORD WINAPI worker(void *unused) {
         if (mode == 0 && (t < HYBRID || limit > selected.size))
             goto end;
         if (*expected) {
-            label(108, L"Checking image before writing...");
+            phase(L"Checking image before writing...");
             matched = false;
             result = L"Checksum failed or mismatched. Nothing written.";
             if (!hashes(file) || !matched)
@@ -258,6 +323,7 @@ static DWORD WINAPI worker(void *unused) {
              : mode == 2 ? L"GPT / FAT32 quick format"
                          : L"MBR / FAT32 quick format");
     result = L"Operation cancelled.";
+    record(prompt);
     if (stopped() || SendMessageW(win, ASK, 0, 0) != IDYES)
         goto end;
     result = L"Drive changed or in use. Close open files and refresh.";
@@ -277,7 +343,7 @@ static DWORD WINAPI worker(void *unused) {
     touched = true;
     result = L"Disk I/O failed. Media may be incomplete.";
     if (!mode) {
-        label(108, L"Writing image...");
+        phase(L"Writing image...");
         writing = true;
         if (limit < d.size) {
             memset(buf, 0, BLOCK);
@@ -291,7 +357,7 @@ static DWORD WINAPI worker(void *unused) {
         if (!transfer(source, file, accessDisk, disk, limit, buf, false) || !FlushFileBuffers(disk))
             goto end;
         writing = false;
-        label(108, L"Verifying image against USB...");
+        phase(L"Verifying image against USB...");
         result = L"Verification failed. Do not use this media.";
         if (!transfer(source, file, accessDisk, disk, limit, buf, true))
             goto end;
@@ -307,7 +373,7 @@ static DWORD WINAPI worker(void *unused) {
         if (mode == 3 && !scan(disk))
             goto end;
         writing = true;
-        label(108, L"Creating FAT32 filesystem...");
+        phase(L"Creating FAT32 filesystem...");
         if (!format32(accessDisk, disk, limit, mode == 2, ids, buf) || !FlushFileBuffers(disk))
             goto end;
         writing = false;
@@ -326,6 +392,16 @@ end:
             ioctl0(disk, IOCTL_DISK_UPDATE_PROPERTIES, NULL, 0);
         CloseHandle(disk);
     }
+    if (watchDisk != BAD) {
+        CloseHandle(watchDisk);
+        watchDisk = BAD;
+    }
+    if (InterlockedCompareExchange(&lost, 0, 0)) {
+        result = touched ? L"USB disconnected or inaccessible. Media may be incomplete."
+                         : L"USB unavailable. Refresh and retry.";
+        PostMessageW(win, DONE, TRUE, (LPARAM)result);
+        return 0;
+    }
     PostMessageW(win, DONE, touched,
                  (LPARAM)(stopped() ? (touched ? L"Cancelled. Media may be incomplete." : L"Cancelled.")
                                     : result));
@@ -333,6 +409,7 @@ end:
 }
 static void state(bool running) {
     busy = running;
+    EnableWindow(ctl(113), !busy);
     int current = msg(103, CB_GETCURSEL, 0, 0);
     BOOL imageMode = current == 0 || current == 4;
     EnableWindow(ctl(112), !busy && imageMode);
@@ -389,7 +466,16 @@ static INT_PTR CALLBACK dialog(HWND w, UINT m, WPARAM a, LPARAM b) {
                                                 : L"ReFiX1   /   Confirm disk erase",
                                       MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING));
         return TRUE;
+    case WM_DEVICECHANGE:
+        if (busy && mode != 4 && a == DBT_DEVICEREMOVECOMPLETE && b) {
+            DEV_BROADCAST_VOLUME *v = (void *)b;
+            if (v->dbcv_devicetype == DBT_DEVTYP_VOLUME &&
+                (v->dbcv_unitmask & (1u << (selected.letter - 'A'))) && mode == 5)
+                InterlockedExchange(&lost, 1);
+        }
+        return TRUE;
     case DONE:
+        record((LPCWSTR)b);
         state(false);
         if (a)
             msg(101, CB_RESETCONTENT, 0, 0);
@@ -415,7 +501,7 @@ static INT_PTR CALLBACK dialog(HWND w, UINT m, WPARAM a, LPARAM b) {
                 msg(107, PBM_SETPOS, 0, 0);
                 int choice = msg(103, CB_GETCURSEL, 0, 0);
                 InvalidateRect(w, NULL, TRUE);
-                label(106, choice == 4 ? L"Use a trusted ISO with files under 4 GiB. No formatting."
+                label(106, choice == 4 ? L"Large install.wim files split locally. No formatting."
                            : choice == 3
                                ? L"Two full write and read passes erase the drive before formatting."
                            : choice ? L"Creates a blank FAT32 partition. No image is used."
@@ -424,6 +510,9 @@ static INT_PTR CALLBACK dialog(HWND w, UINT m, WPARAM a, LPARAM b) {
                            : choice    ? L"Check the target drive carefully before formatting."
                                        : L"Choose a disk image or a hybrid ISO.");
             }
+            break;
+        case 113:
+            DialogBoxW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(200), w, logDialog);
             break;
         case 102:
             refresh();
@@ -466,6 +555,9 @@ static INT_PTR CALLBACK dialog(HWND w, UINT m, WPARAM a, LPARAM b) {
             GetDlgItemTextW(win, 112, expected, 132);
             state(true);
             InterlockedExchange(&cancelled, 0);
+            InterlockedExchange(&lost, 0);
+            phaseName = NULL;
+            lastProbe = 0;
             msg(107, PBM_SETPOS, 0, 0);
             label(108, L"Preparing...");
             HANDLE h = CreateThread(NULL, 0, worker, NULL, 0, NULL);

@@ -1,4 +1,27 @@
-# ReFiX1 0.3 Pixel Mode preview
+# ReFiX1 · Power Core 0.4 preview
+
+A portable USB imaging utility for Windows x64, written in C with a native Win32 interface.
+
+**Experimental and unsigned. Raw writes, formatting and memory tests erase the selected disk.**
+Use a spare USB drive. Windows device access, real WIM splitting and firmware boot
+still need validation. [Download v0.4 for Windows x64](https://github.com/khodingtech/ReFiX1/releases/tag/v0.4).
+
+![Pixel Mode layout illustration](layout.png)
+
+## What's new
+
+- Windows installer mode attempts to split oversized install.wim files before USB confirmation.
+- Checksums show an ISO9660 volume label and a suggested workflow for recognized labels.
+  Treat labels as hints. They cannot establish authenticity, OS version or bootability.
+- Transfer phases display average throughput and estimated time remaining for that phase.
+  Installer throughput counts both copy and readback. Splitting has no ETA.
+- **LOG** opens a timestamped session history between operations. Select text and copy
+  with Ctrl+C. The log stays in memory and drops older entries when full.
+- Drive checks exclude the physical Windows disk and monitor the target during I/O.
+  If a drive is lost, wait for the operation to stop, reconnect, refresh and start over.
+  An interrupted write can leave unusable media. Never swap devices during an operation.
+
+## Requirements
 
 Native C utility for Windows 10/11 x64. Uses Windows system DLLs and requires
 administrator access. Unsigned experimental build. No Windows hardware or boot
@@ -32,7 +55,7 @@ Multi-partition media created by raw writing may disappear from this list.
 
 ## Scope
 
-No generic ISO extraction, automatic WIM splitting, Windows installer customization, Windows To Go, persistence,
+No generic ISO extraction, Windows installer customization, Windows To Go, persistence,
 downloads, added bootloaders, UEFI:NTFS, filesystem formats besides FAT32,
 or automatic repair. Raw mode preserves boot support supplied by the image.
 
@@ -75,8 +98,33 @@ format operation, which erases the disk. Reconnect and refresh after formatting.
    and compared with their sources. Cancellation leaves partial files behind.
 4. Eject the drive safely and test it on compatible x64 UEFI hardware.
 
-Each file must be smaller than 4 GiB. Many current Windows ISOs exceed this
-limit for install.wim. Choose media with a smaller ESD or already split SWMs.
+### Large Windows images
+
+For sources/install.wim at or above 4 GiB, ReFiX1 uses the system copy of
+wimgapi.dll to request 3,600 MiB parts. The fixed drive containing the Windows
+temporary directory needs at least the WIM size plus 512 MiB of free space.
+Splitting takes place before the USB write prompt. Cancellation may wait for
+the Windows call to return. ReFiX1 checks generated part numbering, set IDs,
+sizes and target capacity, then copies and compares the parts. These checks
+do not prove that Windows Setup can apply the image. Check LOG for cleanup
+warnings after failures. Existing SWM files are copied as supplied.
+
+Other files including install.esd must fit FAT32 individually. If splitting
+fails, try trusted media with smaller files or an already split image.
+
 No legacy BIOS boot code is installed. The ISO must provide its own EFI loader.
 Windows Virtual Disk API mounting, drive discovery, file creation on USB and
 firmware boot require live testing. The host tests cover planning and stream I/O.
+
+
+## Windows CI
+
+The Windows workflow compiles the GUI and runs both portable suites plus
+a Windows-only integration test. The test captures synthetic files with DISM
+and asks the Windows imaging API to split the resulting WIM with an 8 MiB
+test threshold. It never selects a USB device. The application does not call
+DISM. A successful workflow still needs separate hardware and boot testing.
+
+## License
+
+[MIT](LICENSE)

@@ -1,9 +1,11 @@
 #pragma once
 #include <virtdisk.h>
 #include "installer.h"
+#include "split.h"
 typedef struct {
     WCHAR src[96], dst[96];
     Plan plan;
+    Stage stage;
     unsigned cluster;
     u64 space, done;
     HANDLE in, out;
@@ -85,7 +87,7 @@ static bool streamIO(void *ctx, bool to, byte_t *data, unsigned n) {
         return false;
     if (to) {
         s->done += n;
-        PostMessageW(ctl(107), PBM_SETPOS, s->done * 50 / s->plan.bytes, 0);
+        progress(s->done, 2 * s->plan.bytes);
     }
     return true;
 }
@@ -111,6 +113,53 @@ static bool copyOne(Setup *s, LPCWSTR from, LPCWSTR to, u64 size) {
     CloseHandle(s->in);
     return ok;
 }
+static bool splitParts(Setup *s, LPCWSTR relative, u64 size, bool copy) {
+    WCHAR sourceName[640], targetName[640], part[MAX_PATH];
+    if (!copy) {
+        s->error = L"Cannot split WIM. Check local space and Windows imaging support.";
+        if (s->stage.dir[0] || size > s->space)
+            return false;
+        phase(L"Splitting WIM locally. Cancel waits for Windows...");
+        swprintf(sourceName, 640, L"%ls%ls", s->src, relative);
+        if (!splitImage(&s->stage, sourceName, size, 3600ull * BLOCK) || stopped())
+            return false;
+        s->error = L"Incomplete or invalid split image. USB untouched.";
+    }
+    BYTE guid[16] = {0};
+    for (unsigned i = 1; i == 1 || i <= s->stage.count; i++) {
+        if (stopped())
+            return false;
+        stagePath(&s->stage, i, part);
+        HANDLE h = CreateFileW(part, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                               FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (h == BAD)
+            return false;
+        BYTE header[44];
+        DWORD got;
+        LARGE_INTEGER length;
+        bool ok = GetFileSizeEx(h, &length) && ReadFile(h, header, sizeof header, &got, NULL) &&
+                  checkPart(header, got, i, &s->stage.count, guid);
+        CloseHandle(h);
+        if (!ok)
+            return false;
+        LPCWSTR leaf = wcsrchr(part, '\\') + 1;
+        swprintf(targetName, 640, L"%lssources\\%ls", s->dst, leaf);
+        record(leaf);
+        if (!copy) {
+            if (account(&s->plan, targetName + wcslen(s->dst), false, length.QuadPart, s->cluster,
+                        s->space) != OK_PLAN) {
+                s->error = L"Split files exceed USB space or FAT32 limits.";
+                return false;
+            }
+        } else if (!copyOne(s, part, targetName, length.QuadPart))
+            return false;
+    }
+    if (!copy) {
+        s->error = L"Could not safely enumerate this installer.";
+        phase(L"Checking remaining files...");
+    }
+    return true;
+}
 static bool walkSetup(Setup *s, LPCWSTR prefix, int depth, bool copy) {
     WCHAR from[640], to[640], relative[512];
     if (depth > 24 || stopped())
@@ -131,11 +180,17 @@ static bool walkSetup(Setup *s, LPCWSTR prefix, int depth, bool copy) {
         swprintf(relative, 512, L"%ls%ls", prefix, name);
         bool dir = (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         u64 size = ((u64)f.nFileSizeHigh << 32) | f.nFileSizeLow;
+        if (!dir && splitCandidate(relative, size)) {
+            if (!splitParts(s, relative, size, copy))
+                goto finish;
+            continue;
+        }
         if (!copy) {
             enum issue issue = account(&s->plan, relative, dir, size, s->cluster, s->space);
             if (issue != OK_PLAN) {
-                s->error = issue == TOO_LARGE ? L"File exceeds FAT32 limit. Use split SWM media."
+                s->error = issue == TOO_LARGE ? L"Only install.wim can be split for FAT32."
                                               : L"Not enough free space on the USB.";
+                record(relative);
                 label(106, relative);
                 goto finish;
             }
@@ -143,6 +198,7 @@ static bool walkSetup(Setup *s, LPCWSTR prefix, int depth, bool copy) {
             swprintf(from, 640, L"%ls%ls", s->src, relative);
             swprintf(to, 640, L"%ls%ls", s->dst, relative);
             if (!(dir ? CreateDirectoryW(to, NULL) : copyOne(s, from, to, size))) {
+                record(relative);
                 label(106, relative);
                 goto finish;
             }
@@ -164,11 +220,11 @@ static LPCWSTR installUSB(bool *touched) {
     LPCWSTR result = L"Use an empty FAT32 USB. Format separately if needed.";
     if (!emptyTarget(&s))
         return result;
-    label(108, L"Mounting the Windows ISO read-only...");
+    phase(L"Mounting the Windows ISO read-only...");
     result = L"Cannot mount ISO. Eject existing mounts and try a local ISO.";
     if (!mountSource(&s, &iso))
         goto finish;
-    label(108, L"Checking installer files and free space...");
+    phase(L"Checking installer files and free space...");
     s.error = L"Could not safely enumerate this installer.";
     if (!walkSetup(&s, L"", 0, false)) {
         result = s.error;
@@ -181,6 +237,7 @@ static LPCWSTR installUSB(bool *touched) {
              L"Copy %u Windows installer files (%.2f GiB) to %lc: on USB disk %lu?\n\nThis will create "
              L"files without formatting. Use only a trusted ISO.",
              s.plan.files, s.plan.bytes / 1073741824., selected.letter, selected.number);
+    record(prompt);
     result = L"Cancelled.";
     if (stopped() || SendMessageW(win, ASK, 0, 0) != IDYES || stopped())
         goto finish;
@@ -188,11 +245,15 @@ static LPCWSTR installUSB(bool *touched) {
     if (!emptyTarget(&s) || s.plan.allocated > s.space)
         goto finish;
     *touched = true;
-    label(108, L"Copying Windows setup files and verifying each file...");
+    phase(L"Copying Windows setup files and verifying each file...");
     result = walkSetup(&s, L"", 0, true) && s.done == 2 * s.plan.bytes
                  ? L"Installer files verified. Eject safely and test UEFI boot."
                  : L"Copy or verification failed. USB is incomplete.";
 finish:
+    if (!clearStage(&s.stage)) {
+        record(L"Temporary cleanup incomplete. Check this directory:");
+        record(s.stage.dir);
+    }
     if (iso && iso != BAD)
         CloseHandle(iso);
     return result;

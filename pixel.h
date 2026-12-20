@@ -78,9 +78,26 @@ static void pixelInit(HWND w) {
     msg(112, EM_SETCUEBANNER, TRUE, L"Expected checksum (optional)");
     msg(112, EM_SETLIMITTEXT, 131, 0);
     label(106, L"Image details and checksums appear here.");
+    MoveWindow(ctl(113), 332, 72, 104, 26, FALSE);
     SetWindowSubclass(ctl(107), meter, 1, 0);
 }
 static BOOL drawAction(DRAWITEMSTRUCT *item) {
+    if (item->CtlID == 113) {
+        RECT r = item->rcItem;
+        FillRect(item->hDC, &r, background);
+        COLORREF color = (item->itemState & ODS_DISABLED) ? RGB(100, 112, 128) : LIME;
+        SetDCBrushColor(item->hDC, color);
+        FrameRect(item->hDC, &r, GetStockObject(DC_BRUSH));
+        SetTextColor(item->hDC, color);
+        SetBkMode(item->hDC, TRANSPARENT);
+        SelectObject(item->hDC, face);
+        DrawTextW(item->hDC, L"LOG", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (item->itemState & (ODS_FOCUS | ODS_SELECTED)) {
+            InflateRect(&r, -3, -3);
+            DrawFocusRect(item->hDC, &r);
+        }
+        return TRUE;
+    }
     if (item->CtlType == ODT_COMBOBOX) {
         WCHAR line[160] = L"Select a removable drive";
         if (item->itemID != (UINT)-1)
