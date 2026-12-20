@@ -1,0 +1,30 @@
+name: Windows x64
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Zig 0.13.0
+        run: python -m pip install ziglang==0.13.0
+      - name: Compile and test on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m ziglang cc -target x86_64-windows-gnu -Os -s -Wall -Werror -municode "-Wl,--subsystem,windows" main.c app.rc -ladvapi32 -lvirtdisk -lgdi32 -lcomdlg32 -lcomctl32 -lbcrypt -o ReFiX1.exe
+          python -m ziglang cc -target x86_64-windows-gnu test.c -o core_test.exe
+          ./core_test.exe
+          python -m ziglang cc -target x86_64-windows-gnu installer_test.c -o installer_test.exe
+          ./installer_test.exe
+          python -m ziglang cc -target x86_64-windows-gnu -municode win_split_test.c -ladvapi32 -lbcrypt -o split_test.exe
+          $dir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory $dir
+          foreach ($i in 1..12) {
+            [IO.File]::WriteAllBytes("$dir\$i.bin", [Security.Cryptography.RandomNumberGenerator]::GetBytes(2MB))
+          }
+          dism.exe /English /Capture-Image "/ImageFile:$pwd\sample.wim" "/CaptureDir:$dir" /Name:Test /Compress:fast
+          ./split_test.exe "$pwd\sample.wim"
