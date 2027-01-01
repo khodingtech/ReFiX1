@@ -1,6 +1,32 @@
-# ReFiX1 · Power Core 0.4 preview
+<p align="center">
+  <img src="docs/brand/readme-mark.png" width="144" alt="ReFiX1 pixel icon">
+</p>
 
-**Khoding Technologies · Windows x64 · [MIT license](LICENSE)**
+<h1 align="center">ReFiX1</h1>
+
+<p align="center">
+  <strong>Native Windows USB imaging and integrity verification.</strong><br>
+  Khoding Technologies · South Africa
+</p>
+
+<p align="center">
+  <a href="https://github.com/khodingtech/ReFiX1/releases/tag/v0.4"><img src="https://img.shields.io/badge/Version-0.4%20preview-629a15?style=flat-square" alt="Version: 0.4 preview"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/Windows-x64-56a3d9?style=flat-square" alt="Windows: x64"></a>
+  <a href="#build-and-verification"><img src="https://img.shields.io/badge/Native-C-7e9a37?style=flat-square" alt="Native: C"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square" alt="License: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/khodingtech/ReFiX1/actions/workflows/windows.yml"><img src="https://github.com/khodingtech/ReFiX1/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows x64 CI"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/khodingtech/ReFiX1/releases/tag/v0.4"><strong>Download preview</strong></a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#requirements">Requirements</a> ·
+  <a href="#windows-ci">Windows CI</a> ·
+  <a href="LICENSE">License</a>
+</p>
 
 A portable USB imaging utility for Windows x64, written in C with a native Win32 interface.
 
