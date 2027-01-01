@@ -1,5 +1,7 @@
 # ReFiX1 · Power Core 0.4 preview
 
+**Khoding Technologies · Windows x64 · [MIT license](LICENSE)**
+
 A portable USB imaging utility for Windows x64, written in C with a native Win32 interface.
 
 **Experimental and unsigned. Raw writes, formatting and memory tests erase the selected disk.**
