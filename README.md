@@ -156,3 +156,23 @@ DISM. A successful workflow still needs separate hardware and boot testing.
 ## License
 
 [MIT](LICENSE)
+
+<!-- KHODING-CORPORATE-FOOTER:BEGIN -->
+---
+
+<p align="center">
+  <a href="https://github.com/khodingtech"><img src="docs/brand/khoding-technologies.webp" width="320" alt="Khoding Technologies official corporate logo"></a>
+</p>
+
+<p align="center">
+  <strong>Khoding Technologies</strong><br>
+  South Africa
+</p>
+
+<p align="center">
+  <strong>Contact &amp; enquiries:</strong> <a href="https://github.com/khodingtech">@khodingtech on GitHub</a><br>
+  <a href="https://github.com/khodingtech?tab=repositories">Product portfolio</a> · <a href="LICENSE">MIT License</a>
+</p>
+
+<p align="center"><sub>Corporate identity: Khoding Technologies. The project is governed by its linked license; third-party materials retain their respective terms.</sub></p>
+<!-- KHODING-CORPORATE-FOOTER:END -->
